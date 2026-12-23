@@ -1,16 +1,18 @@
 # Continuous integration — specs/ci.md.
 #
 # Both test tiers on GitHub's hosted runners, on every pull request and push to main,
-# six jobs side by side: `check` (lint, format, types) on Linux; `fast-tier` once per
-# platform where everything installs — Linux, macOS, Windows — since the fast tier needs
+# three jobs side by side: `check` (lint, format, types) on Linux; `fast-tier` once per
+# supported platform — Linux x86_64 and arm64, macOS, Windows — since the fast tier needs
 # no network, camera or model and is where a platform's own paths (the lock's markers,
-# file paths, thread timing) meet a machine of that platform; `e2e`, the live tier over
-# the committed fixtures, on Linux, the one platform no local run covers; and `arm64`, the
-# hand pipeline's part of both tiers on Linux arm64, a robot's own computer. None waits on
-# another: a run takes as long as its slowest job. Every Python dependency is a wheel;
-# `e2e` alone apt-installs the GLES/EGL libraries MediaPipe's native library loads on
-# Linux. No secret is needed; the spec's expected-skips table says which live tests skip
-# here.
+# file paths, thread timing) meet a machine of that platform; and `e2e`, the live tier
+# over the committed fixtures, on both Linux platforms, which no local run covers. None
+# waits on another: a run takes as long as its slowest entry. Every Python dependency is a
+# wheel; the live tier on x86_64 alone apt-installs the GLES/EGL libraries MediaPipe's
+# native library loads. No secret is needed; the spec's expected-skips table says which
+# live tests skip here.
+#
+# On Linux arm64 the dev group cannot install (`face-mediapipe` has no wheel there), so
+# its entries sync the extras that do, with the `test` group.
 
 name: CI
 
@@ -53,27 +55,38 @@ jobs:
       # the others running.
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+        include:
+          - os: ubuntu-24.04-arm
+            sync: --no-default-groups --group test --extra hand --extra opencv
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Sync (dev group, against the lock)
-        run: uv sync --locked
+      - name: Sync (against the lock)
+        run: uv sync --locked ${{ matrix.sync }}
       - name: Fast tier
-        run: uv run pytest
+        run: uv run --no-sync pytest
 
   e2e:
-    name: live tier (ubuntu-24.04)
-    runs-on: ubuntu-24.04
+    name: live tier (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - os: ubuntu-24.04-arm
+            sync: --no-default-groups --group test --extra hand --extra opencv
     steps:
       - uses: actions/checkout@v7
       # MediaPipe's libmediapipe.so loads libGLESv2.so.2 / libEGL.so.1, which the runner
       # image lacks: the same recipe the README gives Linux users.
       - name: System packages (OpenGL ES and EGL for MediaPipe)
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends -o Acquire::http::Timeout=30 -o Acquire::Retries=3 libgles2 libegl1
@@ -81,8 +94,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: uv.lock
-      - name: Sync (dev group, against the lock)
-        run: uv sync --locked
+      - name: Sync (against the lock)
+        run: uv sync --locked ${{ matrix.sync }}
       # Keyed on the modules that name the models, with no restore key: `ensure_model`
       # trusts a file already present under its name, so a model edited in code must
       # start from an empty cache, never the old weights.
@@ -92,36 +105,5 @@ jobs:
           path: ~/.cache/vision-modules
           key: models-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/vision_modules/hand.py', 'src/vision_modules/face.py', 'src/vision_modules/gesture_classifier.py') }}
       - name: Live tier
-        # -rs prints every skip: only the two in specs/ci.md's table are expected.
-        run: uv run pytest tests-e2e -rs
-
-  arm64:
-    name: hand pipeline (ubuntu-24.04-arm)
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
-        with:
-          enable-cache: true
-          cache-dependency-glob: uv.lock
-      # Not the dev group: `face-mediapipe` has no wheel here (specs/ci.md).
-      - name: Sync (hand and opencv extras, test group, against the lock)
-        run: uv sync --locked --no-default-groups --group test --extra hand --extra opencv
-      - name: Model cache
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/vision-modules
-          key: models-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/vision_modules/hand.py', 'src/vision_modules/face.py', 'src/vision_modules/gesture_classifier.py') }}
-      # The files are named, not globbed: the others import what is not installed here.
-      - name: Fast tier (what installs here)
-        run: >-
-          uv run --no-sync pytest
-          tests/test_core_imports.py tests/test_stream.py tests/test_pipeline.py
-          tests/test_hand.py tests/test_gesture_classifier.py tests/test_snapshot.py
-          tests/test_face.py
-      - name: Live tier (hand pipeline)
-        run: >-
-          uv run --no-sync pytest -rs
-          tests-e2e/test_hand_live.py tests-e2e/test_gesture_classifier_live.py
-          tests-e2e/test_hand_pipeline_live.py
+        # -rs prints every skip: only those in specs/ci.md's table are expected.
+        run: uv run --no-sync pytest tests-e2e -rs

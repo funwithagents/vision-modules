@@ -1,7 +1,10 @@
 import hashlib
+import http.server
 import math
 import threading
 import time
+import urllib.error
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -538,6 +541,66 @@ def test_ensure_model_keeps_a_file_already_there(tmp_path: Path) -> None:
     target.write_bytes(b"mine")
     ensure_model(target, (tmp_path / "missing").as_uri(), "0" * 64)
     assert target.read_bytes() == b"mine"
+
+
+class ScriptedServer(http.server.HTTPServer):
+    """Answers each GET with the next `(status, body, announced length)`."""
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), ScriptedHandler)
+        self.script: list[tuple[int, bytes, int]] = []
+        self.url = f"http://127.0.0.1:{self.server_port}/model.onnx"
+
+
+class ScriptedHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        assert isinstance(self.server, ScriptedServer)
+        status, body, length = self.server.script.pop(0)
+        self.send_response(status)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[ScriptedServer]:
+    monkeypatch.setattr(hand_module, "DOWNLOAD_WAITS_S", (0.0, 0.0))
+    with ScriptedServer() as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        yield httpd
+        httpd.shutdown()
+        thread.join()
+
+
+def test_ensure_model_survives_a_failing_then_a_truncating_server(
+    server: ScriptedServer, tmp_path: Path
+) -> None:
+    server.script = [(504, b"", 0), (200, b"wei", 7), (200, b"weights", 7)]
+    path = ensure_model(tmp_path / "model.onnx", server.url)
+    assert path.read_bytes() == b"weights"
+
+
+def test_ensure_model_gives_up_after_three_attempts(
+    server: ScriptedServer, tmp_path: Path
+) -> None:
+    server.script = [(504, b"", 0)] * 4
+    with pytest.raises(urllib.error.HTTPError):
+        ensure_model(tmp_path / "model.onnx", server.url)
+    assert len(server.script) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_ensure_model_does_not_insist_on_a_missing_file(
+    server: ScriptedServer, tmp_path: Path
+) -> None:
+    server.script = [(404, b"", 0)] * 2
+    with pytest.raises(urllib.error.HTTPError):
+        ensure_model(tmp_path / "model.onnx", server.url)
+    assert len(server.script) == 1
 
 
 # --- The detector's arithmetic -------------------------------------------------

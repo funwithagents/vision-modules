@@ -4,9 +4,12 @@ Governed by specs/hand.md.
 """
 
 import hashlib
+import http.client
 import logging
 import math
 import os
+import time
+import urllib.error
 import urllib.request
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -205,6 +208,31 @@ def default_model_path(filename: str) -> Path:
     return base / filename
 
 
+DOWNLOAD_TIMEOUT_S = 30.0  # without a byte from the server
+DOWNLOAD_WAITS_S = (1.0, 5.0)  # before the second and the third attempt
+
+
+def _download(url: str, target: Path) -> None:
+    """`url` into `target`, trying again when the server or the network fails."""
+    for wait in (*DOWNLOAD_WAITS_S, None):
+        try:
+            with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_S) as response:
+                with target.open("wb") as f:
+                    while chunk := response.read(1 << 20):
+                        f.write(chunk)
+                expected = response.headers.get("Content-Length")
+            if expected is not None and target.stat().st_size != int(expected):
+                raise ConnectionError(f"{url}: the download stopped early")
+            return
+        except (OSError, http.client.HTTPException) as e:
+            refused = isinstance(e, urllib.error.HTTPError) and e.code < 500
+            if wait is None or refused:  # a 404 will not get better
+                target.unlink(missing_ok=True)
+                raise
+            log.warning("downloading %s failed (%s), trying again", url, e)
+            time.sleep(wait)
+
+
 def ensure_model(path: Path, url: str, sha256: str | None = None) -> Path:
     """`path`, downloaded from `url` first when absent and checked against `sha256`.
 
@@ -216,7 +244,7 @@ def ensure_model(path: Path, url: str, sha256: str | None = None) -> Path:
         return path
     log.info("downloading model to %s", path)
     tmp = path.with_suffix(".part")
-    urllib.request.urlretrieve(url, tmp)
+    _download(url, tmp)
     if sha256 is not None:
         with tmp.open("rb") as f:
             actual = hashlib.file_digest(f, "sha256").hexdigest()

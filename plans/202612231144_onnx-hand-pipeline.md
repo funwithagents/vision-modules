@@ -2,7 +2,7 @@
 
 **Status:** In progress
 
-Implements the settled behavior in `specs/hand.md` ("Model files and the cache", "`OnnxHandDetector` — the shipped detector", "Tests"), `specs/gesture_classifier.md` ("Vocabulary", "Module", "`HaGRIDResNetClassifier` — the shipped classifier", "Tests"), `specs/project.md` ("Platforms", the `hand` extra, the `test` group) and `specs/ci.md` (the `arm64` job, the model cache). It delivers the hand pipeline on ONNX Runtime alone: a hand detector with tracking, a 19-class gesture classifier, checksum-verified model downloads, and a CI job on Linux arm64. It deliberately leaves out: the 21 landmarks on `Hand` and a finger count (`hand.md` open question 1), a wider classifier crop (`gesture_classifier.md` open question 5), any change to the face detector's MediaPipe range, and measurements on a robot (see "After this plan").
+Implements the settled behavior in `specs/hand.md` ("Model files and the cache", "`OnnxHandDetector` — the shipped detector", "Tests"), `specs/gesture_classifier.md` ("Vocabulary", "Module", "`HaGRIDResNetClassifier` — the shipped classifier", "Tests"), `specs/project.md` ("Platforms", the `hand` extra, the `test` group) and `specs/ci.md` (the Linux arm64 entries, the model cache). It delivers the hand pipeline on ONNX Runtime alone: a hand detector with tracking, a 19-class gesture classifier, checksum-verified model downloads, and a CI job on Linux arm64. It deliberately leaves out: the 21 landmarks on `Hand` and a finger count (`hand.md` open question 1), a wider classifier crop (`gesture_classifier.md` open question 5), any change to the face detector's MediaPipe range, and measurements on a robot (see "After this plan").
 
 **Compatibility.** The public names change: `OnnxHandDetector` and `HaGRIDResNetClassifier` are added; `MediaPipeHandDetector`, `HaGRIDViTClassifier` and `select_device` are removed, and so is `GestureClassifier`'s `device` argument. `ensure_model` gains an optional third argument. The classifier's `labels` gain `no_gesture`. The `hand` extra no longer installs `mediapipe`, `torch` or `transformers`. A consumer that passes `device=` or imports a removed name must change with this plan ("Consumers", below). No version change.
 
@@ -16,7 +16,7 @@ Implements the settled behavior in `specs/hand.md` ("Model files and the cache",
 - `tests/test_hand.py`, `tests/test_gesture_classifier.py`, `tests/test_core_imports.py` — fast tests for the above.
 - `tests-e2e/test_hand_live.py`, `tests-e2e/test_gesture_classifier_live.py`, `tests-e2e/test_hand_pipeline_live.py`, `tests-e2e/fixtures/README.md` — the live tier on the new backends.
 - `examples/hand_demo.py` — the first-run download note; nothing else (it passes neither a detector nor a device).
-- `.github/workflows/ci.yml` — the model cache paths, the `arm64` job.
+- `.github/workflows/ci.yml` — the model cache path, a Linux arm64 entry in `fast-tier` and `e2e`.
 - `README.md` — "What's in the box", Installation, the Hand and Gesture classifier API sections, "Models and caches", the tiers' description, License.
 - `specs/hand.md`, `specs/gesture_classifier.md`, `specs/project.md`, `specs/ci.md`, `specs/_index.md` — `Updated` while the code lags, back to `Implemented` when this plan is `Done`.
 - `plans/_index.md` — this plan's row.
@@ -46,7 +46,7 @@ Implements the settled behavior in `specs/hand.md` ("Model files and the cache",
 8. **Packaging.** `hand = ["onnxruntime>=1.27,<2", "pillow>=12.3.0"]`. New group `test = ["pytest>=9.1.1"]`, and `dev` includes it in place of its own `pytest` line. Remove the `pytorch-cpu` index and the `torch` source. `uv lock`, then `uv sync --dev`. Check the lock holds no `torch`, `transformers` or NVIDIA package, and that `uv sync --locked --no-default-groups --group test --extra hand --extra opencv` resolves for Linux arm64 (`uv pip compile --python-platform aarch64-manylinux_2_28` over the same requirements is a quick way to see it).
 9. **Live tier.** `test_hand_live.py` on `OnnxHandDetector`, with the second-call overlap test the spec adds. `test_gesture_classifier_live.py` on `HaGRIDResNetClassifier` (19 labels, `no_gesture` among them, scores sum to 1). `test_hand_pipeline_live.py` unchanged in what it asserts. `fixtures/README.md`: nothing but wording if a model is named.
 10. **Demo.** `examples/hand_demo.py`: the first-run note names the downloads (about 53 MB). Run it on a webcam (below).
-11. **CI.** In `ci.yml`: the cached path is `~/.cache/vision-modules` alone; add the `arm64` job as `specs/ci.md` describes it, with the same cache step (the key holds `runner.os` and the three modules' hash, plus `runner.arch`, so each Linux job saves its own). Push, and read the `arm64` log: every listed test ran, the only skip is `two_hands.jpg`'s.
+11. **CI.** In `ci.yml`: the cached path is `~/.cache/vision-modules` alone; `ubuntu-24.04-arm` joins the `fast-tier` matrix and `e2e` becomes a matrix of the two Linux runners, the arm64 entries with their own sync arguments. `tests-e2e/test_face_live.py` skips without MediaPipe. Push, and read the arm64 live log: the only skips are the ones `specs/ci.md` lists.
 12. **README.** Rewrite the sections listed in Scope to match the specs: the two new class names, `[hand]` as `onnxruntime` and `pillow`, the platform paragraph (four platforms for `hand`, the system libraries only for `face-mediapipe`), the models table (three ONNX files, sizes, sources), the 19 labels, the License section (OpenCV Zoo's models Apache-2.0; the classifier's weights CC BY-SA 4.0; HaGRID under its own licence, a variant of CC BY-SA 4.0, with a link to its text).
 13. **Statuses.** The four specs back to `Implemented` (file and index); this plan `Done`; `specs/ci.md`'s time budget filled in from the first green run.
 
@@ -58,7 +58,7 @@ Implements the settled behavior in `specs/hand.md` ("Model files and the cache",
 - **Tracking, by hand:** `uv run python examples/hand_demo.py --mirror`. One hand: the box follows it and the hand-stage rate holds near its target. Hand leaves and returns: found again within a few frames. Two hands crossing sizes: the panels do not swap. Note the achieved rates in this plan before marking it `Done`.
   - Done on a synthetic 30 fps stream (fixture photos panned, turned and zoomed; the real graph and models, `target_fps` 30 and 10): 23 fps of a 25 fps stream for the hand stage and 9 fps for the classifier, with one hand and with two; a hand coming back found within 72 ms; two hands keep their slots; 76% of a core with one hand and 97% with two, on one thread per model.
   - Still to do: the same on a live webcam.
-- **Linux arm64:** the `arm64` job is green.
+- **Linux arm64:** its `fast-tier` and `e2e` entries are green.
 - **Nothing left behind:** `grep -rn "torch\|transformers\|select_device\|HaGRIDViT\|MediaPipeHand" src tests tests-e2e examples README.md pyproject.toml specs` finds nothing.
 - Then the full gate, all clean:
 

@@ -33,7 +33,7 @@ build-backend = "uv_build"
 demo = [
     "gradio>=6.0,<7.0",
 ]
-# The runner alone, for a platform where `dev` cannot install (specs/ci.md, `arm64`).
+# The runner alone, for a platform where `dev` cannot install (Linux arm64, specs/ci.md).
 test = [
     "pytest>=9.1.1",
 ]

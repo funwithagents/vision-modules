@@ -14,6 +14,9 @@ from support import face_image_path
 
 from vision_modules.face import DetectedFace, MediaPipeFaceDetector
 
+# Linux arm64 has no wheel of it (specs/project.md): a skip specs/ci.md expects there.
+pytest.importorskip("mediapipe")
+
 TOL = math.radians(5)
 CLEAR = math.radians(10)
 
