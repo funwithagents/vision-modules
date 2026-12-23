@@ -66,7 +66,7 @@ The six jobs run side by side, each on its own runner, and none waits for anothe
 
 ### Time budget
 
-`check` takes about 30 s and each `fast-tier` entry 20 to 40 s, Windows the slowest (measured October 2026). `e2e` and `arm64` are each an install, a cache restore and under a minute of tests; their figures are written here from their first green run. All six run in parallel, so a run takes as long as the slower of those two. The timeouts (15 min for the static gate and the fast tier, 20 for `e2e` and `arm64`) leave a hung thread minutes, not hours.
+`check` takes about 30 s and each `fast-tier` entry 20 to 40 s, Windows the slowest (measured October 2026). `e2e` takes 30 to 45 s and `arm64` about 20 s, model downloads included (measured December 2026). All six run in parallel, so a run takes under a minute once every runner has started; a macOS runner can queue for longer than that. The timeouts (15 min for the static gate and the fast tier, 20 for `e2e` and `arm64`) leave a hung thread minutes, not hours.
 
 ## Relationship to the other specs
 

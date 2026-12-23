@@ -255,6 +255,9 @@ def open_session(path: Path, num_threads: int | None) -> OnnxSession:
     import onnxruntime as ort
 
     options = ort.SessionOptions()
+    # Its idle threads otherwise busy-wait for the next call: several cores spent on
+    # nothing between two frames.
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     if num_threads is not None:
         options.intra_op_num_threads = num_threads
     return ort.InferenceSession(

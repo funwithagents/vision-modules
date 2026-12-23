@@ -107,7 +107,7 @@ OnnxHandDetector(num_hands: int = 1,
 Two models run on **ONNX Runtime**, on the CPU: a **palm detector** that finds hands anywhere in the frame, and a **hand landmark model** that, given the region around one hand, places its 21 landmarks and says whether a hand is really there. They are MediaPipe's hand models in OpenCV Zoo's ONNX conversion (Apache-2.0). The box of a hand is the extremes of its 21 landmarks, so it follows the fingers, not only the palm. Landmarks never leave the adapter.
 
 - **Dependencies:** `onnxruntime` for the models, `numpy` for the arithmetic, and Pillow for the one image operation, a bilinear affine warp — never `cv2`. All through the `hand` extra ([project.md](project.md)). `onnxruntime` and `PIL` are imported inside the constructor, so `import vision_modules.hand` needs `numpy` alone; the constructor without the extra raises `ImportError` naming `vision-modules[hand]`.
-- **`num_hands`** (from the stage's `max_hands`) is validated `>= 1` (`ValueError`, raised before anything is imported or downloaded). **`num_threads`** is ONNX Runtime's intra-op thread count for both sessions; `None` leaves the runtime's default (every core). A host sharing a small CPU with other work (a robot) sets it.
+- **`num_hands`** (from the stage's `max_hands`) is validated `>= 1` (`ValueError`, raised before anything is imported or downloaded). **`num_threads`** is ONNX Runtime's intra-op thread count for both sessions; `None` leaves the runtime's default (every core). A host sharing a small CPU with other work (a robot) sets it. Whatever the count, the sessions are opened with ONNX Runtime's **spinning off**: by default its idle threads busy-wait for the next call, which between frames is several cores spent on nothing (measured: 400 % of a core with it, 137 % without, at the same rates). The same holds for the gesture classifier's session.
 
 **Palm detection.**
 
@@ -153,7 +153,7 @@ What this gives and costs:
 
 `palm_model_path=` / `landmark_model_path=` bypass the cache and the download for that model.
 
-**Measured** on single images, before tracking (December 2026): a hand found on 92.8 % of 9,898 HaGRID test photos; boxes within a few percent of MediaPipe's own on the fixture photos; about 7 ms per frame on an Apple-silicon CPU for one hand (palm detection and landmarks).
+**Measured** (December 2026, Apple-silicon CPU): a hand found on 92.8 % of 9,898 HaGRID test photos, each a first call; on the fixture photos, boxes overlapping MediaPipe's own with an IoU of 0.93 to 0.96; about 8 ms per call with palm detection and one hand, 3 ms when it only follows that hand.
 
 ### Tests
 
