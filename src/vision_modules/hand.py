@@ -255,7 +255,7 @@ def open_session(path: Path, num_threads: int | None) -> OnnxSession:
     import onnxruntime as ort
 
     options = ort.SessionOptions()
-    # Its idle threads otherwise busy-wait for the next call: several cores spent on
+    # Idle threads otherwise busy-wait for the next call: several cores spent on
     # nothing between two frames.
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     if num_threads is not None:
@@ -411,7 +411,7 @@ class OnnxHandDetector:
         num_hands: int = 1,
         min_detection_confidence: float = 0.5,
         min_presence_confidence: float = 0.5,
-        num_threads: int | None = None,
+        num_threads: int | None = 1,
         palm_model_path: str | Path | None = None,
         landmark_model_path: str | Path | None = None,
     ) -> None:

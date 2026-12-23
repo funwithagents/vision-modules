@@ -64,7 +64,7 @@ class ImageClassifier(Protocol):
 ### `HaGRIDResNetClassifier` — the shipped classifier
 
 ```
-HaGRIDResNetClassifier(input_size: int = 288, num_threads: int | None = None,
+HaGRIDResNetClassifier(input_size: int = 288, num_threads: int | None = 1,
                        model_path: str | Path | None = None)
 ```
 
@@ -74,7 +74,7 @@ A **ResNet18-D** (11.7M parameters) fine-tuned on hand crops from HaGRID, run on
 - **`classify(image_bgr)`**: BGR→RGB with a numpy channel swap; the crop is made **square by repeating its edge pixels** on the two short sides (`np.pad(..., mode="edge")`, the crop centred), then resized to `input_size` × `input_size` (Pillow, bilinear); the graph's 19 probabilities are returned keyed by label.
 - **The square matters.** The model was trained on images padded to a square, never stretched. Fed the hand stage's crop as it comes (a rectangle, often much taller than wide for a raised finger) its accuracy falls by 13 points, and `one` and `two_up` fall below 60 %. Repeating edge pixels adds no hand-shaped content and no hard border.
 - **`input_size`** (default `288`, the size the model was trained at) is validated a positive multiple of 32 (`ValueError`). A smaller input is faster, roughly in proportion to its area, and costs accuracy on hands that show no gesture before it costs accuracy on gestures (open question 6).
-- **`num_threads`** is ONNX Runtime's intra-op thread count; `None` leaves the runtime's default (every core).
+- **`num_threads`** is ONNX Runtime's intra-op thread count, one by default, for the reason [hand.md](hand.md) gives; `None` leaves the runtime's own default (every core).
 - **`labels`** is the 19 names in the model's output order, a constant in code: the file carries no label table, so the order is pinned together with the file's digest.
 - **`close()`** drops the session.
 
@@ -89,7 +89,7 @@ A **ResNet18-D** (11.7M parameters) fine-tuned on hand crops from HaGRID, run on
 
 `model_path=` bypasses the cache and the download.
 
-**Measured** with this spec's exact chain — the hand stage's 0.35-padded crop, squared, at 288 px — on 7,789 photos of HaGRID's test split showing one hand (December 2026): the right gesture on **96.7 %**, and on 96.4 % with a score that clears the default threshold; a wrong gesture above the threshold on 0.6 %. Per gesture, from 93.7 % (`mute`) to 99.1 % (`palm`). Of 595 hands showing no gesture, 7.7 % were named as one. About 13 ms per hand on four cores of an Apple-silicon CPU. The model's author split its data per image, not per person, so some of the test's people may have been seen in training.
+**Measured** with this spec's exact chain — the hand stage's 0.35-padded crop, squared, at 288 px — on 7,789 photos of HaGRID's test split showing one hand (December 2026): the right gesture on **96.7 %**, and on 96.4 % with a score that clears the default threshold; a wrong gesture above the threshold on 0.6 %. Per gesture, from 93.7 % (`mute`) to 99.1 % (`palm`). Of 595 hands showing no gesture, 7.7 % were named as one. About 35 ms per hand on one thread of an Apple-silicon CPU, 13 ms on every core. The model's author split its data per image, not per person, so some of the test's people may have been seen in training.
 
 ### Tests
 

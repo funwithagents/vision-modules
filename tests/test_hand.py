@@ -797,6 +797,21 @@ def test_two_regions_settling_on_one_hand_give_one_hand(
     assert len(detector.detect(black_frame(), 0.1)) == 1
 
 
+def test_detector_runs_on_one_thread_unless_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[int | None] = []
+    monkeypatch.setattr(hand_module, "ensure_model", lambda path, url, sha256: path)
+    monkeypatch.setattr(
+        hand_module,
+        "open_session",
+        lambda path, num_threads: opened.append(num_threads),
+    )
+    OnnxHandDetector()
+    OnnxHandDetector(num_threads=None)
+    assert opened == [1, 1, None, None]  # two models each
+
+
 def test_detector_rejects_a_bad_num_hands_before_loading_anything() -> None:
     with pytest.raises(ValueError):
         OnnxHandDetector(num_hands=0)

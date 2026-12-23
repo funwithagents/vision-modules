@@ -239,12 +239,12 @@ frame edge), and `score`.
 so any detector can sit behind the stage. The shipped `OnnxHandDetector` runs MediaPipe's palm
 detection and hand landmark models on ONNX Runtime and takes the box as the extremes of the 21
 landmarks. It tracks each hand from call to call, running palm detection only while fewer than
-`num_hands` hands are tracked, so use one instance per video. `num_threads=` caps the CPU
-threads it uses. Landmarks stay internal for now.
+`num_hands` hands are tracked, so use one instance per video. It runs on one CPU
+thread; raise `num_threads` for a shorter delay at a higher CPU cost. Landmarks stay internal for now.
 
 ```
 OnnxHandDetector(num_hands=1, min_detection_confidence=0.5, min_presence_confidence=0.5,
-                 num_threads=None, palm_model_path=None, landmark_model_path=None)
+                 num_threads=1, palm_model_path=None, landmark_model_path=None)
 ```
 
 ### Gesture classifier
@@ -274,7 +274,7 @@ another vocabulary works unchanged. `ImageClassifier` is the seam (`labels`,
 ResNet18-D fine-tuned on HaGRID, run on ONNX Runtime:
 
 ```
-HaGRIDResNetClassifier(input_size=288, num_threads=None, model_path=None)
+HaGRIDResNetClassifier(input_size=288, num_threads=1, model_path=None)
 ```
 
 Pass one to set its options, e.g. a smaller, faster input on a small computer:

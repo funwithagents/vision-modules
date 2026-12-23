@@ -124,7 +124,7 @@ class HaGRIDResNetClassifier:
     def __init__(
         self,
         input_size: int = 288,
-        num_threads: int | None = None,
+        num_threads: int | None = 1,
         model_path: str | Path | None = None,
     ) -> None:
         if input_size < 32 or input_size % 32:
