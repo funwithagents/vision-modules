@@ -106,12 +106,12 @@ OnnxHandDetector(num_hands: int = 1,
 
 Two models run on **ONNX Runtime**, on the CPU: a **palm detector** that finds hands anywhere in the frame, and a **hand landmark model** that, given the region around one hand, places its 21 landmarks and says whether a hand is really there. They are MediaPipe's hand models in OpenCV Zoo's ONNX conversion (Apache-2.0). The box of a hand is the extremes of its 21 landmarks, so it follows the fingers, not only the palm. Landmarks never leave the adapter.
 
-- **Dependencies:** `onnxruntime` for the models, `numpy` for the arithmetic, and Pillow for the two image operations (a resize and an affine warp, both bilinear) — never `cv2`. All through the `hand` extra ([project.md](project.md)). `onnxruntime` and `PIL` are imported inside the constructor, so `import vision_modules.hand` needs `numpy` alone; the constructor without the extra raises `ImportError` naming `vision-modules[hand]`.
+- **Dependencies:** `onnxruntime` for the models, `numpy` for the arithmetic, and Pillow for the one image operation, a bilinear affine warp — never `cv2`. All through the `hand` extra ([project.md](project.md)). `onnxruntime` and `PIL` are imported inside the constructor, so `import vision_modules.hand` needs `numpy` alone; the constructor without the extra raises `ImportError` naming `vision-modules[hand]`.
 - **`num_hands`** (from the stage's `max_hands`) is validated `>= 1` (`ValueError`, raised before anything is imported or downloaded). **`num_threads`** is ONNX Runtime's intra-op thread count for both sessions; `None` leaves the runtime's default (every core). A host sharing a small CPU with other work (a robot) sets it.
 
 **Palm detection.**
 
-- The frame is padded to a square with black (centred), resized to 192×192, converted to RGB and scaled to `[0, 1]`, as one `[1, 192, 192, 3]` float32 tensor.
+- The frame, centred in a black square, is warped to 192×192 (affine, bilinear, **no smoothing**), converted to RGB and scaled to `[0, 1]`, as one `[1, 192, 192, 3]` float32 tensor. Smoothing while shrinking, as `Image.resize` does, loses hands: 2 points of the photos in the measurement below.
 - The model returns, for each of **2016 anchors**, 18 regression values and one score logit. The anchors are the cell centres of a 24×24 grid (two per cell) followed by a 12×12 grid (six per cell), in `[0, 1]` of the square. The 18 values are a box centre and size, then seven palm keypoints, as offsets from the anchor in input pixels (divide by 192).
 - The score is the sigmoid of the logit. Anchors below `min_detection_confidence` are dropped; the rest go through greedy non-maximum suppression (highest score first, dropping any box whose IoU with a kept one is `>= 0.3`).
 

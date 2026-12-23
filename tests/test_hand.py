@@ -717,6 +717,16 @@ def test_detector_maps_a_wide_frame_back_through_its_padding(
     assert not seen[:48].any() and not seen[144:].any()  # black above and below
 
 
+def test_detector_does_not_smooth_the_frame_it_shrinks(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, _ = sessions
+    frame = np.zeros((4 * SIDE, 4 * SIDE, 3), np.uint8)
+    frame[:, 1::4] = frame[:, 2::4] = 255  # the columns a bilinear sample falls between
+    OnnxHandDetector().detect(frame, 0.0)
+    assert (palm.inputs[0] == 1).all()  # smoothing would mix in the black ones
+
+
 def test_detector_skips_palm_detection_while_every_hand_is_tracked(
     sessions: tuple[FakePalmSession, FakeLandmarkSession],
 ) -> None:

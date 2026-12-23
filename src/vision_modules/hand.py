@@ -465,47 +465,29 @@ class OnnxHandDetector:
 
     def _find_palms(self, image: Any) -> list[tuple[np.ndarray, np.ndarray]]:
         """Every palm in the frame as `(box, keypoints)` in its pixels, best first."""
-        from PIL import Image
-
         assert self._palm is not None, "detector is closed"
         width, height = image.size
-        side = max(width, height)
-        scale = PALM_INPUT / side
-        small = image.resize(
-            (max(1, round(width * scale)), max(1, round(height * scale))),
-            Image.Resampling.BILINEAR,
-        )
-        square = np.zeros((PALM_INPUT, PALM_INPUT, 3), np.uint8)
-        left, top = (PALM_INPUT - small.width) // 2, (PALM_INPUT - small.height) // 2
-        square[top : top + small.height, left : left + small.width] = np.asarray(small)
-        regressions, logits = self._palm.run(None, {"input_1": _model_input(square)})
+        whole = Region(width / 2, height / 2, max(width, height), 0.0)
+        picture, to_image = _cut(image, whole, PALM_INPUT)
+        regressions, logits = self._palm.run(None, {"input_1": picture})
         boxes, keypoints, scores = decode_palms(
             regressions[0], logits[0, :, 0], self._min_detection
         )
-        offset = np.array([left, top], dtype=np.float64)
-        boxes = (boxes * PALM_INPUT - np.tile(offset, 2)) / scale
-        keypoints = (keypoints * PALM_INPUT - offset) / scale
+        boxes = apply_affine(to_image, boxes.reshape(-1, 2) * PALM_INPUT).reshape(-1, 4)
+        keypoints = apply_affine(
+            to_image, keypoints.reshape(-1, 2) * PALM_INPUT
+        ).reshape(-1, 7, 2)
         return [(boxes[i], keypoints[i]) for i in suppress(boxes, scores)]
 
     def _find_landmarks(
         self, image: Any, region: Region
     ) -> tuple[DetectedHand, Region] | None:
         """The hand in `region` and where to look for it next, or None without one."""
-        from PIL import Image
-
         assert self._landmark is not None, "detector is closed"
         if region.size < 1:
             return None
-        to_image = region_to_image(region, LANDMARK_INPUT)
-        upright = image.transform(
-            (LANDMARK_INPUT, LANDMARK_INPUT),
-            Image.Transform.AFFINE,
-            to_image.ravel().tolist(),
-            Image.Resampling.BILINEAR,
-        )
-        landmarks, presence, _, _ = self._landmark.run(
-            None, {"input_1": _model_input(np.asarray(upright))}
-        )
+        picture, to_image = _cut(image, region, LANDMARK_INPUT)
+        landmarks, presence, _, _ = self._landmark.run(None, {"input_1": picture})
         score = float(presence[0, 0])
         if score < self._min_presence:
             return None
@@ -527,9 +509,24 @@ def _model_file(given: str | Path | None, filename: str, url: str, sha256: str) 
     return ensure_model(default_model_path(filename), url, sha256)
 
 
-def _model_input(image_bgr: np.ndarray) -> np.ndarray:
-    """A BGR uint8 image as a one-image RGB float32 batch in `[0, 1]`."""
-    return image_bgr[None, ..., ::-1].astype(np.float32) / 255.0
+def _cut(image: Any, region: Region, side: int) -> tuple[np.ndarray, np.ndarray]:
+    """`region` of a BGR Pillow image, upright, as a model's `[1, side, side, 3]` RGB
+    input in `[0, 1]` (black outside the image), and the affine back to the image.
+
+    A plain bilinear warp, even when it shrinks: `Image.resize` smooths, and the palm
+    model misses hands in a smoothed frame.
+    """
+    from PIL import Image
+
+    to_image = region_to_image(region, side)
+    upright = image.transform(
+        (side, side),
+        Image.Transform.AFFINE,
+        to_image.ravel().tolist(),
+        Image.Resampling.BILINEAR,
+    )
+    picture = np.asarray(upright)[None, ..., ::-1].astype(np.float32) / 255.0
+    return picture, to_image
 
 
 def _contains(box: tuple[float, float, float, float], point: np.ndarray) -> bool:
