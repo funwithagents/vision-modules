@@ -196,7 +196,7 @@ def main() -> None:
     print("Note: the hand and gesture models (about 53 MB) download on first run.")
 
     source = PushFrameSource()
-    provider = StreamProvider(source, mirror=args.mirror)
+    provider = StreamProvider(source)  # the browser does the mirroring (see cam_in)
     hands = HandStage(provider, target_fps=args.hand_fps, max_hands=args.max_hands)
     gestures = GestureClassifier(
         hands, target_fps=args.classifier_fps, threshold=args.threshold
@@ -285,7 +285,13 @@ def main() -> None:
             # (scale 1). min_width is lowered from Gradio's 320px default, which
             # otherwise wraps the last column onto a new row at laptop widths.
             with gr.Column(scale=2, min_width=240):
-                cam_in = gr.Image(sources=["webcam"], streaming=True, label="Input")
+                # Mirrors what it shows and what it sends alike, so both videos agree.
+                cam_in = gr.Image(
+                    sources=["webcam"],
+                    streaming=True,
+                    label="Input",
+                    webcam_options=gr.WebcamOptions(mirror=args.mirror),
+                )
             with gr.Column(scale=2, min_width=240):
                 # JPEG: Gradio's default, WebP, takes about 35 ms to encode a 720p frame,
                 # longer than a frame lasts at 30 fps.

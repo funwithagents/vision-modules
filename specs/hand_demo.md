@@ -70,7 +70,7 @@ The demo measures and displays the *actual* rate of every node, stream included,
 
 ### CLI
 
-`--mirror`, `--hand-fps` (default 30), `--classifier-fps` (default 5), `--threshold` (default 0.55, the slider's starting value), `--max-hands` (default 2, `>= 1`: how many hands are detected, published, classified and given a panel — [hand.md](hand.md)'s single `max_hands`) — passed straight through to `StreamProvider`/`HandStage`/`GestureClassifier`. Defaults match [hand.md](hand.md) and [gesture_classifier.md](gesture_classifier.md). `--max-hands` is fixed at launch, not a live slider: it sets the number of panels, which is layout.
+`--mirror`, `--hand-fps` (default 30), `--classifier-fps` (default 5), `--threshold` (default 0.55, the slider's starting value), `--max-hands` (default 2, `>= 1`: how many hands are detected, published, classified and given a panel — [hand.md](hand.md)'s single `max_hands`) — passed straight through to `HandStage`/`GestureClassifier`, except `--mirror`, which goes to the webcam component (`gr.WebcamOptions(mirror=…)`): the browser then mirrors both what it shows and the frames it sends, so the Input and Detected videos always have the same orientation. `StreamProvider`'s own `mirror` stays off, or it would flip the frames back. Defaults match [hand.md](hand.md) and [gesture_classifier.md](gesture_classifier.md). `--max-hands` is fixed at launch, not a live slider: it sets the number of panels, which is layout.
 
 ### Dependency
 
