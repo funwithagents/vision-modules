@@ -12,10 +12,9 @@ from vision_modules.face import DetectedFace, FaceDetector, MediaPipeFaceDetecto
 from vision_modules.gesture_classifier import (
     Gesture,
     GestureClassifier,
-    HaGRIDViTClassifier,
+    HaGRIDResNetClassifier,
     HandGesture,
     ImageClassifier,
-    select_device,
 )
 from vision_modules.hand import (
     DetectedHand,
@@ -23,7 +22,7 @@ from vision_modules.hand import (
     HandDetector,
     HandResult,
     HandStage,
-    MediaPipeHandDetector,
+    OnnxHandDetector,
     select_hands,
 )
 from vision_modules.pipeline import (
@@ -53,7 +52,7 @@ __all__ = [
     "FrameSource",
     "Gesture",
     "GestureClassifier",
-    "HaGRIDViTClassifier",
+    "HaGRIDResNetClassifier",
     "Hand",
     "HandDetector",
     "HandGesture",
@@ -62,8 +61,8 @@ __all__ = [
     "ImageClassifier",
     "LatestValue",
     "MediaPipeFaceDetector",
-    "MediaPipeHandDetector",
     "Module",
+    "OnnxHandDetector",
     "OpenCVSource",
     "Pipeline",
     "Result",
@@ -74,6 +73,5 @@ __all__ = [
     "save_crops",
     "save_frame",
     "save_input",
-    "select_device",
     "select_hands",
 ]

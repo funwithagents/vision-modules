@@ -10,7 +10,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from vision_modules.hand import default_model_path, ensure_model, video_ts_ms
+from vision_modules.hand import default_model_path, ensure_model
 
 DEFAULT_MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
@@ -91,6 +91,12 @@ class _MediaPipeLandmarker:
 
     def close(self) -> None:
         self._lm.close()
+
+
+def video_ts_ms(ts: float, last_ms: int) -> int:
+    """`ts` (seconds) as a MediaPipe VIDEO-mode timestamp, strictly after `last_ms`."""
+    ts_ms = int(ts * 1000)
+    return ts_ms if ts_ms > last_ms else last_ms + 1
 
 
 def _open_landmarker(

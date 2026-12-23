@@ -1,15 +1,16 @@
 # Continuous integration — specs/ci.md.
 #
 # Both test tiers on GitHub's hosted runners, on every pull request and push to main,
-# five jobs side by side: `check` (lint, format, types) on Linux; `fast-tier` once per
-# platform the library supports — Linux, macOS, Windows — since the fast tier needs no
-# network, camera or model and is where a platform's own paths (the lock's markers, file
-# paths, thread timing) meet a machine of that platform; and `e2e`, the live tier over the
-# committed fixtures, on Linux, the one platform no local run covers. None waits on
-# another: a run takes as long as its slowest job. Every Python dependency is a wheel; the
-# live job alone apt-installs the GLES/EGL libraries MediaPipe's native library loads on
-# Linux. Torch on Linux comes from PyTorch's CPU index (pyproject.toml). No
-# secret is needed; the spec's expected-skips table says which live tests skip here.
+# six jobs side by side: `check` (lint, format, types) on Linux; `fast-tier` once per
+# platform where everything installs — Linux, macOS, Windows — since the fast tier needs
+# no network, camera or model and is where a platform's own paths (the lock's markers,
+# file paths, thread timing) meet a machine of that platform; `e2e`, the live tier over
+# the committed fixtures, on Linux, the one platform no local run covers; and `arm64`, the
+# hand pipeline's part of both tiers on Linux arm64, a robot's own computer. None waits on
+# another: a run takes as long as its slowest job. Every Python dependency is a wheel;
+# `e2e` alone apt-installs the GLES/EGL libraries MediaPipe's native library loads on
+# Linux. No secret is needed; the spec's expected-skips table says which live tests skip
+# here.
 
 name: CI
 
@@ -82,17 +83,45 @@ jobs:
           cache-dependency-glob: uv.lock
       - name: Sync (dev group, against the lock)
         run: uv sync --locked
-      # The MediaPipe bundles (~/.cache/vision-modules) and the HaGRID ViT
-      # (~/.cache/huggingface). Keyed on the modules that name the models, with no
-      # restore key: `ensure_model` trusts a file already present under its name, so a
-      # model edited in code must start from an empty cache, never the old weights.
+      # Keyed on the modules that name the models, with no restore key: `ensure_model`
+      # trusts a file already present under its name, so a model edited in code must
+      # start from an empty cache, never the old weights.
       - name: Model cache
         uses: actions/cache@v6
         with:
-          path: |
-            ~/.cache/vision-modules
-            ~/.cache/huggingface
-          key: models-${{ runner.os }}-${{ hashFiles('src/vision_modules/hand.py', 'src/vision_modules/face.py', 'src/vision_modules/gesture_classifier.py') }}
+          path: ~/.cache/vision-modules
+          key: models-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/vision_modules/hand.py', 'src/vision_modules/face.py', 'src/vision_modules/gesture_classifier.py') }}
       - name: Live tier
         # -rs prints every skip: only the two in specs/ci.md's table are expected.
         run: uv run pytest tests-e2e -rs
+
+  arm64:
+    name: hand pipeline (ubuntu-24.04-arm)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      # Not the dev group: `face-mediapipe` has no wheel here (specs/ci.md).
+      - name: Sync (hand and opencv extras, test group, against the lock)
+        run: uv sync --locked --no-default-groups --group test --extra hand --extra opencv
+      - name: Model cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/vision-modules
+          key: models-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/vision_modules/hand.py', 'src/vision_modules/face.py', 'src/vision_modules/gesture_classifier.py') }}
+      # The files are named, not globbed: the others import what is not installed here.
+      - name: Fast tier (what installs here)
+        run: >-
+          uv run --no-sync pytest
+          tests/test_core_imports.py tests/test_stream.py tests/test_pipeline.py
+          tests/test_hand.py tests/test_gesture_classifier.py tests/test_snapshot.py
+          tests/test_face.py
+      - name: Live tier (hand pipeline)
+        run: >-
+          uv run --no-sync pytest -rs
+          tests-e2e/test_hand_live.py tests-e2e/test_gesture_classifier_live.py
+          tests-e2e/test_hand_pipeline_live.py

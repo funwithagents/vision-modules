@@ -193,7 +193,7 @@ def main() -> None:
     import gradio as gr  # only here, so the helpers above import without gradio
 
     args = parse_args()
-    print("Note: the gesture classifier model may download on first run.")
+    print("Note: the hand and gesture models (about 53 MB) download on first run.")
 
     source = PushFrameSource()
     provider = StreamProvider(source, mirror=args.mirror)

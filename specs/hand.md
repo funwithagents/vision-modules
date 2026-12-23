@@ -129,9 +129,11 @@ The region is warped to 224×224 (affine, bilinear; pixels outside the frame are
 
 1. **Follow.** For each tracked hand, run the landmark model on its region. Presence at or above `min_presence_confidence`: the hand is returned, and its region for the next call is recomputed from the new landmarks. Below: the hand is dropped.
 2. **Look for new hands**, only when fewer than `num_hands` are tracked after step 1. Run palm detection; take palms by descending score; skip a palm whose box centre lies inside the box of a hand already tracked; run the landmark model on each remaining palm's region until `num_hands` hands are tracked. A palm whose region fails the presence check adds nothing.
+
+   In both steps, a hand whose box overlaps one already found in this call with an IoU of 0.5 or more is dropped: two regions have settled on the same hand. So is a hand whose box lies wholly outside the frame.
 3. **Return** the tracked hands, in tracking order (oldest first), at most `num_hands`.
 
-The **region from landmarks** (step 1) follows the same idea as from a palm: rotation from the wrist (landmark 0) to the middle finger's base (landmark 9); the box bounding landmarks 0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17 and 18 (the wrist, the thumb's lower joints and each finger's two lowest joints) in that rotated frame; a square of 2.0 × its longer side, centred on that box moved 0.1 × the square's side toward the fingers.
+The **region from landmarks** (step 1) follows the same idea as from a palm: rotation from the wrist (landmark 0) to the middle finger's base (landmark 9); the box bounding landmarks 0, 1, 2, 3, 5, 6, 9, 10, 13, 14, 17 and 18 (the wrist, the thumb's lower joints and each finger's two lowest joints) in that rotated frame; a square of 2.0 × its longer side, centred on that box moved 0.1 × that longer side toward the fingers.
 
 What this gives and costs:
 
