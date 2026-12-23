@@ -19,8 +19,8 @@ is the job of the robot or agent consuming the results.
 |---|---|---|---|
 | Stream | `StreamProvider`, `Frame`, `FrameLike`, `FrameSource`, `OpenCVSource` | Single capture entry point: one thread reads a webcam, video file, URL, or injected source and publishes the newest frame | [specs/stream.md](specs/stream.md) |
 | Pipeline | `Stage`, `Module`, `Result`, `Pipeline`, `LatestValue`, `Upstream` | Staged-graph runtime: latest-value sampling, per-node threads and framerates, ordered start/stop | [specs/pipeline.md](specs/pipeline.md) |
-| Hand | `HandStage`, `HandResult`, `Hand`, `HandDetector`, `DetectedHand`, `MediaPipeHandDetector` | Shared stage: detects and crops hands **once per frame** for every hand-based module | [specs/hand.md](specs/hand.md) |
-| Gesture classifier | `GestureClassifier`, `Gesture`, `HandGesture`, `ImageClassifier`, `HaGRIDViTClassifier`, `select_device` | Perception module: names the gesture in each hand crop (18 HaGRID classes) | [specs/gesture_classifier.md](specs/gesture_classifier.md) |
+| Hand | `HandStage`, `HandResult`, `Hand`, `HandDetector`, `DetectedHand`, `OnnxHandDetector` | Shared stage: detects and crops hands **once per frame** for every hand-based module | [specs/hand.md](specs/hand.md) |
+| Gesture classifier | `GestureClassifier`, `Gesture`, `HandGesture`, `ImageClassifier`, `HaGRIDResNetClassifier` | Perception module: names the gesture in each hand crop (HaGRID's 18 gestures, or `no_gesture`) | [specs/gesture_classifier.md](specs/gesture_classifier.md) |
 | Face | `FaceDetector`, `DetectedFace`, `MediaPipeFaceDetector` | Detector seam (not a stage): faces with a box, nose, eyes, head orientation and landmarks, for a caller running its own loop | [specs/face.md](specs/face.md) |
 | Snapshot | `save_frame`, `save_crops`, `save_input` | Write what a node last published or last consumed to a local image file, from the caller's thread | [specs/snapshot.md](specs/snapshot.md) |
 | Hand demo | `examples/hand_demo.py` | Runnable Gradio browser app wiring the whole graph end to end | [specs/hand_demo.md](specs/hand_demo.md) |
@@ -58,8 +58,8 @@ Key rules every node obeys:
   first; anything that publishes a sub-region (the hand crop) copies it too.
 - **Errors in `process()` never kill the graph.** They are recorded in `last_error`, logged,
   and the loop moves on to the next frame.
-- **Threads, not processes.** OpenCV, NumPy, MediaPipe and PyTorch release the GIL during
-  native work. Non-thread-safe resources (a MediaPipe instance, a loaded model) are created
+- **Threads, not processes.** OpenCV, NumPy, ONNX Runtime and MediaPipe release the GIL during
+  native work. Non-thread-safe resources (a tracking detector, a loaded model) are created
   lazily on the worker thread and touched only there.
 - **Every node is restartable.** `stop()` then `start()` runs a fresh worker; `latest()` and
   the counters carry over. `Pipeline.start()` is all-or-nothing: if a node fails to start, the
@@ -86,20 +86,20 @@ stages. The `opencv` extra adds `opencv-python`, which `OpenCVSource` (so `Strea
 `StreamProvider("clip.mp4")`) and the snapshot functions use. Any OpenCV wheel (`-headless`,
 `-contrib`, …) provides the same `cv2` module, so if you already have one you can skip the
 extra. Without OpenCV, those two paths raise an `ImportError` naming the extra. The `hand`
-extra adds `mediapipe` (hand detection) plus `torch`, `transformers` and `pillow` (gesture
-classification). The `face-mediapipe` extra adds `mediapipe` for the face detector; face
-extras are named per backend (`face-<backend>`), since later face backends bring unrelated
-dependencies. Each feature family gets its own extra, so you install only the perception you
-enable.
+extra adds `onnxruntime` and `pillow`, which run the hand detector and the gesture classifier
+on the CPU: about 50 MB of wheels, no system package. The `face-mediapipe` extra adds
+`mediapipe` for the face detector; face extras are named per backend (`face-<backend>`), since
+later face backends bring unrelated dependencies. Each feature family gets its own extra, so
+you install only the perception you enable.
 
-Supported platforms are macOS on Apple silicon, Linux x86_64 and Windows x86_64. On Intel
-Macs and on Linux arm64 (Raspberry Pi, Jetson), only the core and the `opencv` extra install:
-MediaPipe ships no wheels there, so `hand` and `face-mediapipe` cannot install. Those two
-platforms are not tested in CI.
+Supported platforms are macOS on Apple silicon (macOS 14 or later for `hand`), Linux x86_64,
+Windows x86_64 and Linux arm64 (Raspberry Pi, Jetson). `face-mediapipe`
+does not install on Linux arm64: the MediaPipe versions it accepts ship no wheel there. On
+Intel Macs only the core and the `opencv` extra install, and they are not tested in CI.
 
-On Linux, MediaPipe's native library (the `hand` and `face-mediapipe` extras) loads the
-system's OpenGL ES and EGL libraries, which a desktop has but a minimal or server image may
-lack (`OSError: libGLESv2.so.2: cannot open shared object file`). Install them with
+On Linux, MediaPipe's native library (the `face-mediapipe` extra) loads the system's
+OpenGL ES and EGL libraries, which a desktop has but a minimal or server image may lack
+(`OSError: libGLESv2.so.2: cannot open shared object file`). Install them with
 `sudo apt-get install libgles2 libegl1` (Debian and Ubuntu).
 
 For development, `uv sync --dev` installs every extra plus the tooling and the demo's
@@ -236,15 +236,22 @@ clamped), `crop` (an independent BGR copy of that box, or `None` for a zero-area
 frame edge), and `score`.
 
 `HandDetector` is a boxes-only protocol (`detect(image_bgr, ts) -> tuple[DetectedHand, ...]`),
-so any detector can sit behind the stage. The shipped `MediaPipeHandDetector` uses the
-MediaPipe Tasks `HandLandmarker` in `VIDEO` mode, taking the box as the extremes of the 21
-landmarks. Landmarks and handedness stay internal for now.
+so any detector can sit behind the stage. The shipped `OnnxHandDetector` runs MediaPipe's palm
+detection and hand landmark models on ONNX Runtime and takes the box as the extremes of the 21
+landmarks. It tracks each hand from call to call, running palm detection only while fewer than
+`num_hands` hands are tracked, so use one instance per video. It runs on one CPU
+thread; raise `num_threads` for a shorter delay at a higher CPU cost. Landmarks stay internal for now.
+
+```
+OnnxHandDetector(num_hands=1, min_detection_confidence=0.5, min_presence_confidence=0.5,
+                 num_threads=1, palm_model_path=None, landmark_model_path=None)
+```
 
 ### Gesture classifier
 
 ```
 GestureClassifier(hand_stage, target_fps=5, threshold=0.55,
-                  classifier: ImageClassifier | None = None, device: str | None = None)
+                  classifier: ImageClassifier | None = None)
 ```
 
 Publishes a `Gesture` per processed `HandResult`, with `hands: tuple[HandGesture, ...]`
@@ -254,7 +261,8 @@ index-aligned with `HandResult.hands` and a `first` convenience. Each `HandGestu
 - `confidence: float`, the top score
 - `scores: dict[str, float]`, every class's score, so you can apply your own rule
 
-Labels are HaGRID's 18 class names, verbatim and never remapped:
+Labels are HaGRID's class names, verbatim and never remapped: `no_gesture`, a hand making none
+of the gestures, and the 18 gestures
 
 `call`, `dislike`, `fist`, `four`, `like`, `mute`, `ok`, `one`, `palm`, `peace`,
 `peace_inverted`, `rock`, `stop`, `stop_inverted`, `three`, `three2`, `two_up`,
@@ -262,9 +270,16 @@ Labels are HaGRID's 18 class names, verbatim and never remapped:
 
 The runtime authority is the classifier's `labels` property, so a fine-tuned backend with
 another vocabulary works unchanged. `ImageClassifier` is the seam (`labels`,
-`classify(image_bgr) -> dict[str, float]`, `close()`); the shipped `HaGRIDViTClassifier`
-wraps the Hugging Face model `dima806/hand_gestures_image_detection`, a ViT fine-tuned on
-HaGRID.
+`classify(image_bgr) -> dict[str, float]`, `close()`). The shipped `HaGRIDResNetClassifier` is a
+ResNet18-D fine-tuned on HaGRID, run on ONNX Runtime:
+
+```
+HaGRIDResNetClassifier(input_size=288, num_threads=1, model_path=None)
+```
+
+Pass one to set its options, e.g. a smaller, faster input on a small computer:
+`GestureClassifier(hands, classifier=HaGRIDResNetClassifier(input_size=224, num_threads=2))`.
+You then own it: close it when you are done.
 
 `threshold` and `target_fps` are plain attributes you can retune while the module runs.
 
@@ -361,13 +376,12 @@ Nothing is bundled in the wheel. Models download on first use and are cached aft
 
 | Model | Used by | Size | Cache |
 |---|---|---|---|
-| MediaPipe `hand_landmarker.task` | `MediaPipeHandDetector` | a few MB | `~/.cache/vision-modules/`, overridable with `VISION_MODULES_CACHE` or `model_path=` |
-| MediaPipe `face_landmarker.task` | `MediaPipeFaceDetector` | a few MB | same as above |
-| `dima806/hand_gestures_image_detection` | `HaGRIDViTClassifier` | ~340 MB | Hugging Face's own cache |
+| `palm_detection_mediapipe_2023feb.onnx` and `handpose_estimation_mediapipe_2023feb.onnx`, from [OpenCV Zoo](https://github.com/opencv/opencv_zoo) | `OnnxHandDetector` | 8 MB | `~/.cache/vision-modules/`, overridable with `VISION_MODULES_CACHE` or the constructor's path arguments |
+| ResNet18-D gesture classifier, from [nhablani99/image_classifier](https://github.com/nhablani99/image_classifier) | `HaGRIDResNetClassifier` | 45 MB | same as above |
+| MediaPipe `face_landmarker.task` | `MediaPipeFaceDetector` | 4 MB | same as above |
 
-Inference device: `select_device()` picks `mps` if available, else `cuda`, else `cpu`. Pass
-`device=` to override. The library never sets `PYTORCH_ENABLE_MPS_FALLBACK`; export it
-yourself if an MPS op is missing.
+The hand and gesture models are checked against a pinned SHA-256 when they are downloaded. Every
+model runs on the CPU.
 
 ## Demo
 
@@ -425,7 +439,7 @@ in `tests/test_hand_demo.py`.
 `tests/test_project_map.py` guards the docs: every module must appear in the AGENTS.md project
 map and be governed by a spec whose frontmatter paths exist.
 
-The live tier runs the real MediaPipe and ViT models against photos in `tests-e2e/fixtures/`
+The live tier runs the real models against photos in `tests-e2e/fixtures/`
 (one `hand_<gesture>.jpg` per gesture, plus `no_hand.jpg`) and asserts the full pipeline
 predicts the photographed gesture:
 
@@ -439,14 +453,18 @@ their first run to download weights and fail if that download fails. Environment
 - `VISION_MODULES_CAMERA`: camera index for the webcam capture test (required for it; never
   guessed, because opening an unavailable camera can crash the process natively)
 - `VISION_MODULES_HAND_IMAGE`: overrides the bundled hand photo
-- `VISION_MODULES_CACHE`: where the MediaPipe model bundle is cached
+- `VISION_MODULES_CACHE`: where downloaded models are cached
 
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 The models downloaded on first use are not part of this repository and come under their own
-licenses: the MediaPipe `hand_landmarker.task` bundle is Apache-2.0, and
-`dima806/hand_gestures_image_detection` is published as Apache-2.0 by its author. That model
-was fine-tuned on the [HaGRID](https://github.com/hukenovs/hagrid) dataset, which is licensed
-CC BY-SA 4.0; check that this fits your use if you redistribute the model.
+licenses:
+
+- the hand detector's two models (OpenCV Zoo's conversion of MediaPipe's) and MediaPipe's
+  `face_landmarker.task` are Apache-2.0;
+- the gesture classifier's weights are published by their author under CC BY-SA 4.0. They were
+  trained on the [HaGRID](https://github.com/hukenovs/hagrid) dataset, which has its own license,
+  a [variant of CC BY-SA 4.0](https://github.com/hukenovs/hagrid/blob/master/license/en_us.pdf).
+  Check that both fit your use, above all if you redistribute the model.

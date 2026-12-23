@@ -1,6 +1,12 @@
+import hashlib
+import http.server
+import math
 import threading
 import time
+import urllib.error
+from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import numpy.typing as npt
@@ -11,10 +17,19 @@ from vision_modules.hand import (
     MATCH_IOU,
     DetectedHand,
     HandStage,
+    OnnxHandDetector,
+    apply_affine,
     box_area,
     box_iou,
+    decode_palms,
+    ensure_model,
+    landmarks_region,
     padded_box,
+    palm_anchors,
+    palm_region,
+    region_to_image,
     select_hands,
+    suppress,
 )
 from vision_modules.stream import Frame
 
@@ -341,16 +356,16 @@ def test_stage_never_closes_a_borrowed_detector_and_reuses_it_on_restart() -> No
 def test_stage_owns_the_default_detector_one_per_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class FakeMediaPipe(ScriptedDetector):
+    class FakeOnnx(ScriptedDetector):
         def __init__(self, num_hands: int) -> None:
             super().__init__(())
             self.num_hands = num_hands
             self.created_on = threading.get_ident()
             created.append(self)  # resolved at call time, defined just below
 
-    created: list[FakeMediaPipe] = []
+    created: list[FakeOnnx] = []
 
-    monkeypatch.setattr(hand_module, "MediaPipeHandDetector", FakeMediaPipe)
+    monkeypatch.setattr(hand_module, "OnnxHandDetector", FakeOnnx)
     provider = FakeProvider()
     provider.frame = make_frame(1)
     stage = HandStage(provider, target_fps=None, max_hands=2)
@@ -498,3 +513,368 @@ def test_hand_result_from_a_foreign_feed_carries_the_timing_too() -> None:
     assert timing.name == "HandStage"
     assert r.ts <= timing.started_at <= timing.computed_at
     assert timing.started_at - r.ts < 1.0
+
+
+# --- Model files ---------------------------------------------------------------
+
+
+def test_ensure_model_lands_a_file_whose_digest_matches(tmp_path: Path) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"weights")
+    digest = hashlib.sha256(b"weights").hexdigest()
+    target = tmp_path / "cache" / "model.onnx"
+    assert ensure_model(target, source.as_uri(), digest) == target
+    assert target.read_bytes() == b"weights"
+
+
+def test_ensure_model_refuses_a_file_whose_digest_differs(tmp_path: Path) -> None:
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"tampered")
+    target = tmp_path / "cache" / "model.onnx"
+    with pytest.raises(ValueError, match="model.onnx"):
+        ensure_model(target, source.as_uri(), hashlib.sha256(b"weights").hexdigest())
+    assert list(target.parent.iterdir()) == []  # neither the model nor a leftover
+
+
+def test_ensure_model_keeps_a_file_already_there(tmp_path: Path) -> None:
+    target = tmp_path / "model.onnx"
+    target.write_bytes(b"mine")
+    ensure_model(target, (tmp_path / "missing").as_uri(), "0" * 64)
+    assert target.read_bytes() == b"mine"
+
+
+class ScriptedServer(http.server.HTTPServer):
+    """Answers each GET with the next `(status, body, announced length)`."""
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), ScriptedHandler)
+        self.script: list[tuple[int, bytes, int]] = []
+        self.url = f"http://127.0.0.1:{self.server_port}/model.onnx"
+
+
+class ScriptedHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        assert isinstance(self.server, ScriptedServer)
+        status, body, length = self.server.script.pop(0)
+        self.send_response(status)
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[ScriptedServer]:
+    monkeypatch.setattr(hand_module, "DOWNLOAD_WAITS_S", (0.0, 0.0))
+    with ScriptedServer() as httpd:
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        yield httpd
+        httpd.shutdown()
+        thread.join()
+
+
+def test_ensure_model_survives_a_failing_then_a_truncating_server(
+    server: ScriptedServer, tmp_path: Path
+) -> None:
+    server.script = [(504, b"", 0), (200, b"wei", 7), (200, b"weights", 7)]
+    path = ensure_model(tmp_path / "model.onnx", server.url)
+    assert path.read_bytes() == b"weights"
+
+
+def test_ensure_model_gives_up_after_three_attempts(
+    server: ScriptedServer, tmp_path: Path
+) -> None:
+    server.script = [(504, b"", 0)] * 4
+    with pytest.raises(urllib.error.HTTPError):
+        ensure_model(tmp_path / "model.onnx", server.url)
+    assert len(server.script) == 1
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_ensure_model_does_not_insist_on_a_missing_file(
+    server: ScriptedServer, tmp_path: Path
+) -> None:
+    server.script = [(404, b"", 0)] * 2
+    with pytest.raises(urllib.error.HTTPError):
+        ensure_model(tmp_path / "model.onnx", server.url)
+    assert len(server.script) == 1
+
+
+# --- The detector's arithmetic -------------------------------------------------
+
+
+def test_palm_anchors_are_the_two_grids_cell_centres() -> None:
+    anchors = palm_anchors()
+    assert anchors.shape == (24 * 24 * 2 + 12 * 12 * 6, 2)
+    assert np.allclose(anchors[[0, 1]], 0.5 / 24)  # two anchors on the first cell
+    assert np.allclose(anchors[2], (1.5 / 24, 0.5 / 24))  # x runs first
+    assert np.allclose(anchors[24 * 24 * 2], 0.5 / 12)  # the coarse grid starts
+    assert np.allclose(anchors[-1], 11.5 / 12)
+
+
+def test_decode_palms_offsets_the_anchor_and_drops_low_scores() -> None:
+    regressions, logits = np.zeros((2016, 18), np.float32), np.full(2016, -9.0)
+    regressions[5, :4] = (19.2, -9.6, 38.4, 57.6)  # centre offset, size, input pixels
+    regressions[5, 4:6] = (1.92, 3.84)  # the first keypoint's offset
+    logits[5] = 0.0  # a sigmoid of 0.5
+    boxes, keypoints, scores = decode_palms(regressions, logits, 0.5)
+    ax, ay = palm_anchors()[5]
+    assert scores.tolist() == [0.5]
+    assert np.allclose(boxes, [[ax, ay - 0.2, ax + 0.2, ay + 0.1]])
+    assert np.allclose(keypoints[0, 0], (ax + 0.01, ay + 0.02))
+    assert np.allclose(keypoints[0, 1], (ax, ay))
+
+
+def test_suppress_keeps_the_best_of_overlapping_boxes() -> None:
+    boxes = np.array([[0.0, 0.0, 0.4, 0.4], [0.02, 0, 0.42, 0.4], [0.6, 0.6, 0.9, 0.9]])
+    assert suppress(boxes, np.array([0.6, 0.9, 0.7])) == [1, 2]
+
+
+def palm_keypoints(wrist: tuple[float, float], middle: tuple[float, float]):
+    keypoints = np.zeros((7, 2))
+    keypoints[0], keypoints[2] = wrist, middle
+    return keypoints
+
+
+def test_palm_region_reaches_toward_the_fingers() -> None:
+    box = np.array([100.0, 100.0, 140.0, 120.0])  # centre (120, 110), longer side 40
+    up = palm_region(box, palm_keypoints((120, 120), (120, 100)))
+    assert up == pytest.approx((120, 90, 104, 0))
+    right = palm_region(box, palm_keypoints((110, 110), (130, 110)))
+    assert right == pytest.approx((140, 110, 104, math.pi / 2))
+
+
+def hand_points(angle: float = 0.0) -> np.ndarray:
+    """21 points of an upright hand (wrist at the bottom), turned clockwise by `angle`
+    about (200, 200)."""
+    points = np.zeros((21, 2))
+    points[0] = (0, 50)  # wrist
+    for finger in range(5):
+        for joint in range(4):
+            points[1 + 4 * finger + joint] = (-20 + 10 * finger, 20 - 25 * joint)
+    points[9] = (0, 20)  # the middle finger's base, straight above the wrist
+    cos, sin = math.cos(angle), math.sin(angle)
+    return points @ np.array([[cos, sin], [-sin, cos]]) + 200
+
+
+def test_landmarks_region_turns_with_the_hand() -> None:
+    upright, turned = (
+        landmarks_region(hand_points()),
+        landmarks_region(hand_points(0.7)),
+    )
+    assert upright.angle == pytest.approx(0)
+    assert turned.angle == pytest.approx(0.7)
+    assert turned.size == pytest.approx(upright.size)
+    # the same place on the hand: turning it back about (200, 200) lands on `upright`
+    dx, dy = turned.cx - 200, turned.cy - 200
+    cos, sin = math.cos(-0.7), math.sin(-0.7)
+    assert (dx * cos - dy * sin + 200, dx * sin + dy * cos + 200) == pytest.approx(
+        (upright.cx, upright.cy)
+    )
+
+
+def test_region_to_image_maps_the_picture_onto_the_region() -> None:
+    quarter_turn = hand_module.Region(50, 60, 20, math.pi / 2)
+    corners = np.array([[0.0, 0.0], [224, 0], [112, 112]])
+    # fingers point right in the image: the picture's top-left is the region's top-right
+    assert np.allclose(
+        apply_affine(region_to_image(quarter_turn, 224), corners),
+        [[60, 50], [60, 70], [50, 60]],
+    )
+
+
+# --- OnnxHandDetector over fake sessions ---------------------------------------
+
+SIDE = 192  # the test frame's side: the palm model's own, so nothing is rescaled
+IDLE = -9.0  # a logit far under any threshold
+
+
+class FakePalmSession:
+    """Finds a palm at each of `palms`, `(x, y)` in the frame: 20 px wide, fingers up."""
+
+    def __init__(self) -> None:
+        self.palms: list[tuple[float, float]] = []
+        self.runs = 0
+        self.inputs: list[np.ndarray] = []
+
+    def run(self, output_names: None, input_feed: dict[str, np.ndarray]):
+        self.runs += 1
+        self.inputs.append(input_feed["input_1"])
+        regressions = np.zeros((1, 2016, 18), np.float32)
+        logits = np.full((1, 2016, 1), IDLE, np.float32)
+        for i, (x, y) in enumerate(self.palms):
+            ax, ay = palm_anchors()[i] * SIDE
+            regressions[0, i, :4] = (x - ax, y - ay, 20, 20)
+            regressions[0, i, 4:] = np.tile((x - ax, y - ay), 7)
+            regressions[0, i, 5] += 10  # the wrist, below the palm's centre
+            logits[0, i, 0] = 5.0 - i  # best first
+        return regressions, logits
+
+
+class FakeLandmarkSession:
+    """Answers each run with the next presence of the script (1.0 once it is empty) and
+    landmarks spread over the middle half of the region."""
+
+    def __init__(self) -> None:
+        self.presences: list[float] = []
+        self.runs = 0
+
+    def run(self, output_names: None, input_feed: dict[str, np.ndarray]):
+        assert input_feed["input_1"].shape == (1, 224, 224, 3)
+        self.runs += 1
+        presence = self.presences.pop(0) if self.presences else 1.0
+        points = np.full((21, 3), 112.0, np.float32)
+        points[0, :2] = (112, 168)  # the wrist, at the bottom
+        points[9, :2] = (112, 100)
+        points[4, :2], points[20, :2] = (56, 112), (168, 112)
+        points[12, :2] = (112, 56)
+        one = np.array([[presence]], np.float32)
+        return points.reshape(1, 63), one, one, points.reshape(1, 63)
+
+
+@pytest.fixture
+def sessions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[FakePalmSession, FakeLandmarkSession]:
+    palm, landmark = FakePalmSession(), FakeLandmarkSession()
+
+    def fake_open(path: Path, num_threads: int | None):
+        return palm if path.name.startswith("palm") else landmark
+
+    monkeypatch.setattr(hand_module, "open_session", fake_open)
+    monkeypatch.setattr(hand_module, "ensure_model", lambda path, url, sha256: path)
+    return palm, landmark
+
+
+def black_frame() -> np.ndarray:
+    return np.zeros((SIDE, SIDE, 3), np.uint8)
+
+
+def test_detector_boxes_the_landmarks_and_scores_the_presence(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, landmark = sessions
+    palm.palms, landmark.presences = [(96, 106)], [0.75]
+    (hand,) = OnnxHandDetector().detect(black_frame(), 0.0)
+    # the region: 52 px (2.6 x 20) centred 10 px above the palm, at (96, 96); the
+    # landmarks fill its middle half
+    assert np.array(hand.box) * SIDE == pytest.approx([83, 83, 109, 109], abs=1e-3)
+    assert hand.score == 0.75
+
+
+def test_detector_maps_a_wide_frame_back_through_its_padding(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, _ = sessions
+    palm.palms = [(96, 106)]  # in the model's 192 px square
+    frame = np.zeros((SIDE, 2 * SIDE, 3), np.uint8)  # scaled by a half, padded by 48
+    frame[...] = (255, 0, 0)  # blue in BGR
+    (hand,) = OnnxHandDetector().detect(frame, 0.0)
+    pixels = np.array(hand.box) * (2 * SIDE, SIDE, 2 * SIDE, SIDE)
+    assert pixels == pytest.approx([166, 70, 218, 122], abs=1e-3)
+    seen = palm.inputs[0][0]
+    assert seen[96, 96].tolist() == [0, 0, 1]  # RGB, in [0, 1]
+    assert not seen[:48].any() and not seen[144:].any()  # black above and below
+
+
+def test_detector_does_not_smooth_the_frame_it_shrinks(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, _ = sessions
+    frame = np.zeros((4 * SIDE, 4 * SIDE, 3), np.uint8)
+    frame[:, 1::4] = frame[:, 2::4] = 255  # the columns a bilinear sample falls between
+    OnnxHandDetector().detect(frame, 0.0)
+    assert (palm.inputs[0] == 1).all()  # smoothing would mix in the black ones
+
+
+def test_detector_skips_palm_detection_while_every_hand_is_tracked(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, landmark = sessions
+    palm.palms = [(96, 106)]
+    detector = OnnxHandDetector(num_hands=1)
+    for _ in range(4):
+        assert len(detector.detect(black_frame(), 0.0)) == 1
+    assert (palm.runs, landmark.runs) == (1, 4)
+
+
+def test_detector_forgets_a_lost_hand_and_looks_again(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, landmark = sessions
+    palm.palms = [(96, 106)]
+    detector = OnnxHandDetector(num_hands=1)
+    detector.detect(black_frame(), 0.0)
+
+    palm.palms, landmark.presences = [], [0.2]  # the hand leaves
+    assert detector.detect(black_frame(), 0.1) == ()
+    runs = landmark.runs
+    assert detector.detect(black_frame(), 0.2) == ()
+    assert landmark.runs == runs  # nothing left to follow
+    assert palm.runs == 3
+
+    palm.palms = [(50, 60)]  # and comes back elsewhere
+    (hand,) = detector.detect(black_frame(), 0.3)
+    assert hand.box[0] * SIDE == pytest.approx(37, abs=1e-3)
+
+
+def test_a_tracked_hands_palm_starts_no_second_hand(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, landmark = sessions
+    palm.palms = [(96, 106)]
+    detector = OnnxHandDetector(num_hands=2)
+    detector.detect(black_frame(), 0.0)
+    palm.palms = [(96, 100)]
+    assert len(detector.detect(black_frame(), 0.1)) == 1
+    assert palm.runs == 2  # a slot is free, so it looked
+    assert landmark.runs == 2  # but tried no region for that palm
+
+
+def test_a_second_hand_joins_after_the_tracked_one_and_num_hands_caps(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, _ = sessions
+    palm.palms = [(140, 150)]
+    detector = OnnxHandDetector(num_hands=2)
+    (first,) = detector.detect(black_frame(), 0.0)
+    palm.palms = [(40, 50), (140, 150), (40, 150)]
+    hands = detector.detect(black_frame(), 0.1)
+    assert len(hands) == 2
+    assert box_iou(hands[0].box, first.box) > 0.3  # the tracked hand stays first
+    assert hands[1].box[0] * SIDE == pytest.approx(27, abs=1e-3)
+
+
+def test_two_regions_settling_on_one_hand_give_one_hand(
+    sessions: tuple[FakePalmSession, FakeLandmarkSession],
+) -> None:
+    palm, _ = sessions
+    palm.palms = [(60, 100), (130, 100)]
+    detector = OnnxHandDetector(num_hands=2)
+    assert len(detector.detect(black_frame(), 0.0)) == 2
+    detector._tracked[1] = detector._tracked[0]  # the second track slid onto the first
+    palm.palms = []
+    assert len(detector.detect(black_frame(), 0.1)) == 1
+
+
+def test_detector_runs_on_one_thread_unless_told(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opened: list[int | None] = []
+    monkeypatch.setattr(hand_module, "ensure_model", lambda path, url, sha256: path)
+    monkeypatch.setattr(
+        hand_module,
+        "open_session",
+        lambda path, num_threads: opened.append(num_threads),
+    )
+    OnnxHandDetector()
+    OnnxHandDetector(num_threads=None)
+    assert opened == [1, 1, None, None]  # two models each
+
+
+def test_detector_rejects_a_bad_num_hands_before_loading_anything() -> None:
+    with pytest.raises(ValueError):
+        OnnxHandDetector(num_hands=0)

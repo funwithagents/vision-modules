@@ -66,7 +66,7 @@ MediaPipeFaceDetector(max_faces: int = 1,
 
 - Built on the **MediaPipe Tasks API** `mediapipe.tasks.python.vision.FaceLandmarker` — BlazeFace short-range detection, then the 478-point mesh, then a fitted head transform — with `output_facial_transformation_matrixes=True` and `output_face_blendshapes=False` (open question 4). Not the legacy `mp.solutions.face_mesh`.
 - **`max_faces`** is MediaPipe's `num_faces`, validated `>= 1` (`ValueError`, raised before anything is imported or downloaded). Its default of one is MediaPipe's; a caller that wants everyone in view raises it. The trade [hand.md](hand.md) documents holds here too: in `VIDEO` mode detection re-runs only while fewer than `max_faces` faces are tracked, and at most `max_faces` come back, so with `max_faces=1` the first face locked onto is the only one reported.
-- **Running mode `VIDEO`**, fed `ts` converted to integer milliseconds, forced strictly increasing (a `ts` at or before the previous one becomes the previous + 1 ms) — the same rule as `MediaPipeHandDetector`. Because the landmarker tracks, a detector instance belongs to **one video**: a caller feeding unrelated images builds one detector per image.
+- **Running mode `VIDEO`**, fed `ts` converted to integer milliseconds, forced strictly increasing (a `ts` at or before the previous one becomes the previous + 1 ms). Because the landmarker tracks, a detector instance belongs to **one video**: a caller feeding unrelated images builds one detector per image.
 - **BGR → RGB** by a numpy channel swap (`np.ascontiguousarray(image_bgr[..., ::-1])`), wrapped in `mp.Image`; no `cv2` import ([project.md](project.md)).
 - **`mediapipe` imported inside the constructor**, so `import vision_modules.face` succeeds with `numpy` alone ([project.md](project.md) "The core imports no optional package at module level"); the constructor without the extra raises `ImportError` naming `vision-modules[face-mediapipe]`.
 - **The mapping** from one native face to a `DetectedFace`:
@@ -84,7 +84,7 @@ MediaPipeFaceDetector(max_faces: int = 1,
 
 ### The `face-mediapipe` extra
 
-`face-mediapipe = ["mediapipe>=0.10.35,<1.0"]` — the same MediaPipe range as `hand`. The face family's extras are named per backend (`face-<backend>`) because the family will hold backends with unrelated dependencies — a landmarker on MediaPipe today, a recogniser on OpenCV Zoo's SFace or on torch later (open question 2) — and a consumer installs only the one it runs. MediaPipe brings `opencv-contrib-python`, which replaces a plain `opencv-python` in the same environment ([project.md](project.md) already notes this for `hand`). The `dev` group installs it with every other extra.
+`face-mediapipe = ["mediapipe>=0.10.35,<1.0"]`. The face family's extras are named per backend (`face-<backend>`) because the family will hold backends with unrelated dependencies — a landmarker on MediaPipe today, a recogniser on OpenCV Zoo's SFace or another ONNX model later (open question 2) — and a consumer installs only the one it runs. MediaPipe brings `opencv-contrib-python`, which replaces a plain `opencv-python` in the same environment ([project.md](project.md) notes it). The `dev` group installs it with every other extra.
 
 ### Consumers
 

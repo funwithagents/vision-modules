@@ -4,11 +4,19 @@ Governed by specs/gesture_classifier.md.
 """
 
 from dataclasses import dataclass
-from typing import Protocol, cast
+from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 
-from vision_modules.hand import HandResult
+from vision_modules.hand import (
+    HandResult,
+    OnnxSession,
+    default_model_path,
+    ensure_model,
+    open_session,
+    require_hand_extra,
+)
 from vision_modules.pipeline import Module, Result, Upstream
 
 
@@ -37,19 +45,6 @@ class ImageClassifier(Protocol):
     def close(self) -> None: ...
 
 
-def select_device(preferred: str | None = None) -> str:
-    """preferred if given; else 'mps' if torch.backends.mps.is_available(), else 'cuda' if torch.cuda.is_available(), else 'cpu'."""
-    if preferred is not None:
-        return preferred
-    import torch
-
-    if torch.backends.mps.is_available():
-        return "mps"
-    if torch.cuda.is_available():
-        return "cuda"
-    return "cpu"
-
-
 class GestureClassifier(Module[HandResult, Gesture]):
     def __init__(
         self,
@@ -57,12 +52,10 @@ class GestureClassifier(Module[HandResult, Gesture]):
         target_fps: float | None = 5,
         threshold: float = 0.55,
         classifier: ImageClassifier | None = None,
-        device: str | None = None,
     ) -> None:
         super().__init__(hand_stage, target_fps)
         self.threshold = threshold
         self._borrowed = classifier  # caller's: used, never closed here
-        self._device = device
         self._owned: ImageClassifier | None = (
             None  # ours: loaded per run, closed in close()
         )
@@ -71,7 +64,7 @@ class GestureClassifier(Module[HandResult, Gesture]):
         if self._borrowed is not None:
             return self._borrowed
         if self._owned is None:
-            self._owned = HaGRIDViTClassifier(device=select_device(self._device))
+            self._owned = HaGRIDResNetClassifier()
         return self._owned
 
     def process(self, item: HandResult) -> Gesture:
@@ -95,26 +88,87 @@ class GestureClassifier(Module[HandResult, Gesture]):
             self._owned = None  # a restarted run loads a fresh one
 
 
-class HaGRIDViTClassifier:
-    MODEL_ID = "dima806/hand_gestures_image_detection"
+class HaGRIDResNetClassifier:
+    """A ResNet18-D fine-tuned on HaGRID hand crops, on ONNX Runtime: HaGRID's 18
+    gestures and `no_gesture`, a hand making none of them."""
 
-    def __init__(self, model_id: str = MODEL_ID, device: str = "cpu") -> None:
-        from transformers import pipeline as hf_pipeline
+    LABELS = (  # the model's output order
+        "dislike",
+        "like",
+        "stop_inverted",
+        "ok",
+        "mute",
+        "two_up",
+        "no_gesture",
+        "stop",
+        "peace",
+        "two_up_inverted",
+        "three",
+        "three2",
+        "call",
+        "one",
+        "rock",
+        "peace_inverted",
+        "fist",
+        "palm",
+        "four",
+    )
+    MODEL_FILENAME = "hagrid-resnet18d-19.onnx"
+    MODEL_URL = (
+        "https://github.com/nhablani99/image_classifier/releases/download/"
+        "test-model-2026-11-27/"
+        "hagrid-classification-512p-no-gesture-150k-zip-resnet18d.onnx"
+    )
+    MODEL_SHA256 = "84196c910e9440a3881f267cd2fa76ceee41e442a0d218e88e4788575fac8e1b"
 
-        self._pipe = hf_pipeline("image-classification", model=model_id, device=device)
-        id2label = cast(dict[int, str], self._pipe.model.config.id2label)
-        self._labels = tuple(id2label[i] for i in sorted(id2label))
+    def __init__(
+        self,
+        input_size: int = 288,
+        num_threads: int | None = 1,
+        model_path: str | Path | None = None,
+    ) -> None:
+        if input_size < 32 or input_size % 32:
+            raise ValueError(
+                f"input_size must be a positive multiple of 32, got {input_size}"
+            )
+        require_hand_extra("HaGRIDResNetClassifier")
+        path = (
+            Path(model_path)
+            if model_path is not None
+            else ensure_model(
+                default_model_path(self.MODEL_FILENAME),
+                self.MODEL_URL,
+                self.MODEL_SHA256,
+            )
+        )
+        self._input_size = input_size
+        self._session: OnnxSession | None = open_session(path, num_threads)
 
     @property
     def labels(self) -> tuple[str, ...]:
-        return self._labels
+        return self.LABELS
 
     def classify(self, image_bgr: np.ndarray) -> dict[str, float]:
         from PIL import Image
 
-        pil = Image.fromarray(np.ascontiguousarray(image_bgr[..., ::-1]))  # BGR -> RGB
-        preds = self._pipe(pil, top_k=len(self._labels))
-        return {p["label"]: float(p["score"]) for p in preds}
+        assert self._session is not None, "classifier is closed"
+        rgb = np.ascontiguousarray(pad_to_square(image_bgr)[..., ::-1])
+        size = (self._input_size, self._input_size)
+        resized = Image.fromarray(rgb).resize(size, Image.Resampling.BILINEAR)
+        batch = np.asarray(resized, dtype=np.float32)[None]  # the graph scales it
+        probabilities = self._session.run(None, {"input": batch})[0][0]
+        return {
+            label: float(p) for label, p in zip(self.LABELS, probabilities, strict=True)
+        }
 
     def close(self) -> None:
-        del self._pipe
+        self._session = None
+
+
+def pad_to_square(image: np.ndarray) -> np.ndarray:
+    """`image` centred in a square, its edge pixels repeated on the two short sides."""
+    height, width = image.shape[:2]
+    side = max(height, width)
+    top, left = (side - height) // 2, (side - width) // 2
+    rows, columns = (top, side - height - top), (left, side - width - left)
+    return np.pad(image, (rows, columns, (0, 0)), mode="edge")

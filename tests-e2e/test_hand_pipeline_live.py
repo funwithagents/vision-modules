@@ -1,5 +1,5 @@
 """Full detect + crop + classify chain, the same wiring examples/hand_demo.py uses:
-StreamProvider -> HandStage -> GestureClassifier, real MediaPipe + real HaGRID model.
+StreamProvider -> HandStage -> GestureClassifier, the real shipped models.
 """
 
 import time
@@ -47,7 +47,7 @@ def _run_pipeline(img: np.ndarray) -> tuple[HandResult, Gesture]:
     gestures = GestureClassifier(hands, target_fps=5)
 
     with Pipeline([provider, hands, gestures]):
-        deadline = time.monotonic() + 60.0  # first run downloads both models
+        deadline = time.monotonic() + 60.0  # first run downloads the models
         while time.monotonic() < deadline and gestures.latest() is None:
             if hands.last_error is not None:
                 raise hands.last_error

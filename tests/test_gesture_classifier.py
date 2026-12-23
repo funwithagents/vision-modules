@@ -7,8 +7,8 @@ import pytest
 import vision_modules.gesture_classifier as gc_module
 from vision_modules.gesture_classifier import (
     GestureClassifier,
+    HaGRIDResNetClassifier,
     HandGesture,
-    select_device,
 )
 from vision_modules.hand import DetectedHand, Hand, HandResult, HandStage
 from vision_modules.pipeline import Pipeline
@@ -241,24 +241,22 @@ def test_owns_the_default_classifier_one_per_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class FakeHaGRID(ScriptedClassifier):
-        def __init__(self, device: str) -> None:
+        def __init__(self) -> None:
             super().__init__({"palm": 1.0})
-            self.device = device
             self.created_on = threading.get_ident()
             created.append(self)  # resolved at call time, defined just below
 
     created: list[FakeHaGRID] = []
 
-    monkeypatch.setattr(gc_module, "HaGRIDViTClassifier", FakeHaGRID)
+    monkeypatch.setattr(gc_module, "HaGRIDResNetClassifier", FakeHaGRID)
     stage = FakeHandStage()
     stage.result = make_hand_result(1, [np.zeros((4, 4, 3), np.uint8)])
-    gc = GestureClassifier(stage, target_fps=None, device="cpu")
+    gc = GestureClassifier(stage, target_fps=None)
 
     gc.start()
     wait_until(lambda: gc.latest() is not None)
     gc.stop()
     assert len(created) == 1
-    assert created[0].device == "cpu"  # explicit device passed straight through
     assert created[0].created_on != threading.get_ident()  # loaded on the worker
     assert created[0].closed is True  # released with the run
 
@@ -271,9 +269,57 @@ def test_owns_the_default_classifier_one_per_run(
     assert created[1].closed is True
 
 
-def test_select_device_honours_preference() -> None:
-    assert select_device("cpu") == "cpu"
-    assert select_device() in {"mps", "cuda", "cpu"}
+# --- HaGRIDResNetClassifier over a fake session --------------------------------
+
+
+class FakeSession:
+    def __init__(self) -> None:
+        self.fed: list[np.ndarray] = []
+
+    def run(self, output_names: None, input_feed: dict[str, np.ndarray]):
+        self.fed.append(input_feed["input"])
+        return [np.arange(19, dtype=np.float32)[None] / 171]
+
+
+@pytest.fixture
+def session(monkeypatch: pytest.MonkeyPatch) -> FakeSession:
+    fake = FakeSession()
+    monkeypatch.setattr(gc_module, "open_session", lambda path, num_threads: fake)
+    monkeypatch.setattr(gc_module, "ensure_model", lambda path, url, sha256: path)
+    return fake
+
+
+def test_resnet_is_fed_a_square_made_of_repeated_edges(session: FakeSession) -> None:
+    crop = np.zeros((64, 32, 3), np.uint8)  # twice as tall as wide
+    crop[:, 0] = (200, 0, 0)  # blue left edge, in BGR
+    crop[:, -1] = (0, 0, 100)  # red right edge
+    HaGRIDResNetClassifier(input_size=64).classify(crop)
+    (batch,) = session.fed
+    assert batch.shape == (1, 64, 64, 3) and batch.dtype == np.float32
+    image = batch[0]
+    assert (image[:, :17] == (0, 0, 200)).all()  # RGB, 0-255: 16 added + the edge
+    assert (image[:, 17:47] == 0).all()  # the crop itself, not stretched
+    assert (image[:, 47:] == (100, 0, 0)).all()
+
+
+def test_resnet_resizes_to_its_input_size(session: FakeSession) -> None:
+    HaGRIDResNetClassifier(input_size=96).classify(np.full((50, 20, 3), 7, np.uint8))
+    assert session.fed[0].shape == (1, 96, 96, 3)
+    assert (session.fed[0] == 7).all()
+
+
+def test_resnet_keys_the_scores_in_output_order(session: FakeSession) -> None:
+    classifier = HaGRIDResNetClassifier()
+    scores = classifier.classify(np.zeros((8, 8, 3), np.uint8))
+    assert tuple(scores) == classifier.labels
+    assert scores["dislike"] == 0  # the model's first output
+    assert scores["four"] == pytest.approx(18 / 171)  # and its last
+
+
+@pytest.mark.parametrize("size", [0, -32, 100])
+def test_resnet_rejects_a_size_the_graph_cannot_take(size: int) -> None:
+    with pytest.raises(ValueError):
+        HaGRIDResNetClassifier(input_size=size)
 
 
 # --- Stage timings -------------------------------------------------------------

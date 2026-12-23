@@ -1,7 +1,8 @@
 """The core runs on numpy alone (specs/project.md): with every optional package
 blocked, the package imports, a stream feeds a custom stage, and the
-OpenCV-backed paths fail with an error naming the `opencv` extra, and the face
-detector with one naming `face-mediapipe`."""
+OpenCV-backed paths fail with an error naming the `opencv` extra, the shipped hand
+models with one naming `hand`, and the face detector with one naming
+`face-mediapipe`."""
 
 import subprocess
 import sys
@@ -15,7 +16,7 @@ CORE_ONLY_SCRIPT = textwrap.dedent(
     from dataclasses import dataclass
     from pathlib import Path
 
-    for name in ("cv2", "mediapipe", "torch", "transformers", "PIL"):
+    for name in ("cv2", "mediapipe", "onnxruntime", "PIL"):
         sys.modules[name] = None  # makes `import name` raise ImportError
 
     import numpy as np
@@ -85,6 +86,16 @@ CORE_ONLY_SCRIPT = textwrap.dedent(
     else:
         raise AssertionError("save_frame should need the opencv extra")
     assert not out.parent.exists()
+
+    from vision_modules import HaGRIDResNetClassifier, OnnxHandDetector
+
+    for model in (OnnxHandDetector, HaGRIDResNetClassifier):
+        try:
+            model()
+        except ImportError as e:
+            assert "vision-modules[hand]" in str(e), e
+        else:
+            raise AssertionError(f"{model.__name__} should need the hand extra")
 
     from vision_modules.face import MediaPipeFaceDetector
 
