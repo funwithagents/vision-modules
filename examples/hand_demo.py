@@ -287,7 +287,9 @@ def main() -> None:
             with gr.Column(scale=2, min_width=240):
                 cam_in = gr.Image(sources=["webcam"], streaming=True, label="Input")
             with gr.Column(scale=2, min_width=240):
-                cam_out = gr.Image(label="Detected", interactive=False)
+                # JPEG: Gradio's default, WebP, takes about 35 ms to encode a 720p frame,
+                # longer than a frame lasts at 30 fps.
+                cam_out = gr.Image(label="Detected", interactive=False, format="jpeg")
             score_panels: list[Any] = []
             for i in range(args.max_hands):
                 with gr.Column(scale=1, min_width=120):
