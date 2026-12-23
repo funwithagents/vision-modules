@@ -9,7 +9,7 @@ tests:
 
 # Hand
 
-**Status:** Updated
+**Status:** Implemented
 
 ## Purpose
 

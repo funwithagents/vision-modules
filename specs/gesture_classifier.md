@@ -9,7 +9,7 @@ tests:
 
 # Gesture classifier
 
-**Status:** Updated
+**Status:** Implemented
 
 ## Purpose
 

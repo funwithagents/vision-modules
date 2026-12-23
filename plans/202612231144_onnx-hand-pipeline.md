@@ -1,6 +1,6 @@
 # ONNX hand pipeline: `OnnxHandDetector`, `HaGRIDResNetClassifier`, a wheels-only `hand` extra, Linux arm64
 
-**Status:** In progress
+**Status:** Done
 
 Implements the settled behavior in `specs/hand.md` ("Model files and the cache", "`OnnxHandDetector` — the shipped detector", "Tests"), `specs/gesture_classifier.md` ("Vocabulary", "Module", "`HaGRIDResNetClassifier` — the shipped classifier", "Tests"), `specs/project.md` ("Platforms", the `hand` extra, the `test` group) and `specs/ci.md` (the Linux arm64 entries, the model cache). It delivers the hand pipeline on ONNX Runtime alone: a hand detector with tracking, a 19-class gesture classifier, checksum-verified model downloads, and a CI job on Linux arm64. It deliberately leaves out: the 21 landmarks on `Hand` and a finger count (`hand.md` open question 1), a wider classifier crop (`gesture_classifier.md` open question 5), any change to the face detector's MediaPipe range, and measurements on a robot (see "After this plan").
 
@@ -57,7 +57,7 @@ Implements the settled behavior in `specs/hand.md` ("Model files and the cache",
 - **Detector against its reference:** on each hand fixture, the box from `OnnxHandDetector` overlaps MediaPipe 0.10.35's box for the same photo with an IoU of at least 0.9. Those boxes, in pixels of the 1440×960 photos, `(x0, y0, x1, y1)`: `fist` (629, 289, 921, 661), `one` (549, 112, 811, 717), `palm` (411, 110, 1014, 761), `stop` (563, 100, 944, 752), `three2` (483, 180, 842, 785). The design's own measurement, made with OpenCV's resize and warp, was within 8 to 22 px of them. This is the check that Pillow's resize and warp match what was measured with OpenCV.
 - **Tracking, by hand:** `uv run python examples/hand_demo.py --mirror`. One hand: the box follows it and the hand-stage rate holds near its target. Hand leaves and returns: found again within a few frames. Two hands crossing sizes: the panels do not swap. Note the achieved rates in this plan before marking it `Done`.
   - Done on a synthetic 30 fps stream (fixture photos panned, turned and zoomed; the real graph and models, `target_fps` 30 and 10): 23 fps of a 25 fps stream for the hand stage and 9 fps for the classifier, with one hand and with two; a hand coming back found within 72 ms; two hands keep their slots; 76% of a core with one hand and 97% with two, on one thread per model.
-  - Still to do: the same on a live webcam.
+  - On a live webcam, with the demo: works (2026-12-23).
 - **Linux arm64:** its `fast-tier` and `e2e` entries are green.
 - **Nothing left behind:** `grep -rn "torch\|transformers\|select_device\|HaGRIDViT\|MediaPipeHand" src tests tests-e2e examples README.md pyproject.toml specs` finds nothing.
 - Then the full gate, all clean:
